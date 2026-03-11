@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Bus Search (From → To)</title>
+  <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+  <style>
+    body { font-family: Arial; padding: 20px; background: #f5f5f5; }
+    input, button { padding: 8px; margin: 5px; }
+    .bus-card {
+      background: #fff;
+      padding: 12px;
+      margin-top: 10px;
+      border-radius: 6px;
+      width: 420px;
+      box-shadow: 0 0 5px rgba(0,0,0,0.1);
+    }
+    .live {
+      margin-top: 20px;
+      padding: 12px;
+      background: #e7fff0;
+      border-left: 5px solid green;
+      width: 420px;
+    }
+  </style>
+</head>
+<body>
+
+  <h2>🚌 Search Bus (From → To)</h2>
+
+  <input id="from" placeholder="From stop" />
+  <input id="to" placeholder="To stop" />
+  <button onclick="search()">Search</button>
+
+  <div id="results"></div>
+  <div id="live"></div>
+
+  <script>
+    const API = "http://localhost:5001";
+    const socket = io(API);
+
+    let currentBusId = null;
+
+    async function search() {
+      const from = document.getElementById("from").value.trim();
+      const to = document.getElementById("to").value.trim();
+
+      if (!from || !to) {
+        alert("Both from and to are required");
+        return;
+      }
+
+      const res = await fetch(`${API}/api/routes/search`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ from, to })
+      });
+
+      const result = await res.json();
+
+      const box = document.getElementById("results");
+      box.innerHTML = "<h3>Results:</h3>";
+
+      if (result.data.length === 0) {
+        box.innerHTML += "<p>No buses found</p>";
+        return;
+      }
+
+      result.data.forEach(item => {
+        const div = document.createElement("div");
+        div.className = "bus-card";
+        div.innerHTML = `
+          <b>Route:</b> ${item.route_name}<br/>
+          <b>Bus ID:</b> ${item.bus_id}<br/>
+          <b>Status:</b> ${item.status}<br/>
+          <button onclick="track(${item.bus_id})">Track Live</button>
+        `;
+        box.appendChild(div);
+      });
+    }
+
+    function track(busId) {
+      if (currentBusId) socket.emit("unsubscribe-bus", currentBusId);
+      currentBusId = busId;
+      socket.emit("subscribe-bus", busId);
+
+      document.getElementById("live").innerHTML = `
+        <div class="live">📡 Subscribed to Bus ${busId}</div>
+      `;
+    }
+
+    socket.on("bus-update", data => {
+      document.getElementById("live").innerHTML = `
+        <div class="live">
+          <b>Live Update</b><br/>
+          Bus: ${data.busId}<br/>
+          Stop: ${data.stopName}<br/>
+          Lat: ${data.latitude}<br/>
+          Lng: ${data.longitude}<br/>
+          Time: ${data.timestamp}
+        </div>
+      `;
+    });
+  </script>
+
+</body>
+</html>

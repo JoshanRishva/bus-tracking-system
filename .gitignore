@@ -1,0 +1,6 @@
+node_modules
+.env
+*.env
+dump.rdb
+dist
+build
