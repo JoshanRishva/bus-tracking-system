@@ -2,8 +2,8 @@ const express = require("express");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const db = require("../config/db");
-const redis = require("../config/redis");
-const auth = require("../middleware/auth"); // cookie-based auth middleware
+const auth = require("../middleware/auth");
+
 const router = express.Router();
 
 const JWT_SECRET = process.env.JWT_SECRET || "super_secret_key_change_me";
@@ -14,72 +14,123 @@ function setAuthCookie(res, token) {
   res.cookie(COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: "lax",
-    secure: false, // ✅ set true only in HTTPS production
+    secure: false, // make true in HTTPS production
     maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
   });
 }
 
-// Register
+// REGISTER
 router.post("/register", async (req, res) => {
   try {
     const { name, email, password } = req.body;
 
     if (!name || !email || !password) {
-      return res.status(400).json({ message: "Name, email, password required" });
+      return res.status(400).json({
+        success: false,
+        message: "Name, email, password required",
+      });
     }
 
-    const [existing] = await db.query("SELECT id FROM users WHERE email=?", [email]);
-    if (existing.length) {
-      return res.status(409).json({ message: "Email already exists" });
-    }
-
-    const hashed = await bcrypt.hash(password, 10);
-
-    // ✅ IMPORTANT: don't allow client to set role directly
-    const role = "passenger";
-
-    const [result] = await db.query(
-      "INSERT INTO users (name, email, password, role) VALUES (?,?,?,?)",
-      [name, email, hashed, role]
+    const existingResult = await db.query(
+      "SELECT id FROM users WHERE email = $1",
+      [email]
     );
 
+    if (existingResult.rows.length > 0) {
+      return res.status(409).json({
+        success: false,
+        message: "Email already exists",
+      });
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+
+    // default role always passenger
+    const role = "passenger";
+
+    const insertResult = await db.query(
+      `
+      INSERT INTO users (name, email, password, role)
+      VALUES ($1, $2, $3, $4)
+      RETURNING id, name, email, role
+      `,
+      [name, email, hashedPassword, role]
+    );
+
+    const user = insertResult.rows[0];
+
     const token = jwt.sign(
-      { id: result.insertId, email, role },
+      {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+      },
       JWT_SECRET,
-      { expiresIn: "7d" } // ✅ better for dev
+      { expiresIn: "7d" }
     );
 
     setAuthCookie(res, token);
 
     res.status(201).json({
-      message: "User registered",
-      user: { id: result.insertId, name, email, role }
+      success: true,
+      message: "User registered successfully",
+      user,
     });
-  } catch (e) {
-    console.error(e);
-    res.status(500).json({ message: "Register failed" });
+  } catch (error) {
+    console.error("Register error:", error.message);
+    res.status(500).json({
+      success: false,
+      message: "Register failed",
+      error: error.message,
+    });
   }
 });
 
-// Login
-
+// LOGIN
 router.post("/login", async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    const [rows] = await db.query("SELECT * FROM users WHERE email=?", [email]);
-    if (!rows.length) {
-      return res.status(401).json({ message: "Invalid credentials" });
+    if (!email || !password) {
+      return res.status(400).json({
+        success: false,
+        message: "Email and password required",
+      });
     }
 
-    const user = rows[0];
-    const ok = await bcrypt.compare(password, user.password);
-    if (!ok) {
-      return res.status(401).json({ message: "Invalid credentials" });
+    const result = await db.query(
+      `
+      SELECT id, name, email, password, role
+      FROM users
+      WHERE email = $1
+      `,
+      [email]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid credentials",
+      });
+    }
+
+    const user = result.rows[0];
+
+    const isMatch = await bcrypt.compare(password, user.password);
+
+    if (!isMatch) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid credentials",
+      });
     }
 
     const token = jwt.sign(
-      { id: user.id, email: user.email, role: user.role },
+      {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+      },
       JWT_SECRET,
       { expiresIn: "7d" }
     );
@@ -87,62 +138,55 @@ router.post("/login", async (req, res) => {
     setAuthCookie(res, token);
 
     res.json({
+      success: true,
       message: "Login successful",
-      user: { id: user.id, name: user.name, email: user.email, role: user.role }
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+      },
     });
-  } catch (e) {
-    console.error(e);
-    res.status(500).json({ message: "Login failed" });
+  } catch (error) {
+    console.error("Login error:", error.message);
+    res.status(500).json({
+      success: false,
+      message: "Login failed",
+      error: error.message,
+    });
   }
-  
 });
 
-// ✅ Current user (session restore)
+// GET CURRENT USER
 router.get("/me", auth, async (req, res) => {
   try {
-    const [rows] = await db.query(
-      "SELECT id, name, email, role FROM users WHERE id=?",
+    const result = await db.query(
+      `
+      SELECT id, name, email, role, created_at
+      FROM users
+      WHERE id = $1
+      `,
       [req.user.id]
     );
 
-    if (!rows.length) return res.status(404).json({ message: "User not found" });
-
-    res.json({ user: rows[0] });
-  } catch (e) {
-    console.error(e);
-    res.status(500).json({ message: "Failed to fetch user" });
-  }
-});
-
-// ✅ Logout (real logout with cookies)
-router.post("/logout", (req, res) => {
-  res.clearCookie(COOKIE_NAME, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: false
-  });
-  res.json({ message: "Logged out" });
-});
-
-// (keep this as-is)
-router.get("/redis/buses", async (req, res) => {
-  try {
-    const keys = await redis.keys("bus:*");
-
-    const buses = [];
-    for (const key of keys) {
-      const data = await redis.hGetAll(key);
-      buses.push({ key, data });
+    if (!result.rows.length) {
+      return res.status(404).json({
+        success: false,
+        message: "User not found",
+      });
     }
 
     res.json({
       success: true,
-      count: keys.length,
-      buses
+      user: result.rows[0],
     });
-  } catch (err) {
-    console.error("Redis bus fetch error:", err);
-    res.status(500).json({ success: false, error: err.message });
+  } catch (error) {
+    console.error("Me error:", error.message);
+    res.status(500).json({
+      success: false,
+      message: "Failed to fetch user",
+      error: error.message,
+    });
   }
 });
 

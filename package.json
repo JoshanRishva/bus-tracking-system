@@ -1,0 +1,24 @@
+{
+  "name": "bus-tracking",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JoshanRishva/bus-tracking-system.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/JoshanRishva/bus-tracking-system/issues"
+  },
+  "homepage": "https://github.com/JoshanRishva/bus-tracking-system#readme",
+  "dependencies": {
+    "node-fetch": "^3.3.2"
+  }
+}

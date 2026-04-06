@@ -1,11 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
-import {
-  MapContainer,
-  Marker,
-  TileLayer,
-  useMap,
-} from "react-leaflet";
+import { MapContainer, Marker, TileLayer, useMap } from "react-leaflet";
 import { io } from "socket.io-client";
 import {
   Bookmark,
@@ -18,11 +13,7 @@ import {
 } from "lucide-react";
 import L from "leaflet";
 
-const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:5001";
-
-const socket = io(API_BASE, {
-  withCredentials: true,
-});
+const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3000";
 
 const busIcon = new L.DivIcon({
   html: `
@@ -49,10 +40,7 @@ function MapControls({ lat, lng }) {
 
   function handleRecenter() {
     if (lat == null || lng == null) return;
-
-   map.flyTo([lat, lng], map.getZoom(), {
-  duration: 1,
-});
+    map.flyTo([lat, lng], map.getZoom(), { duration: 1 });
   }
 
   return (
@@ -71,49 +59,38 @@ function MapControls({ lat, lng }) {
   );
 }
 
-function formatETA(seconds) {
-  if (seconds == null || Number.isNaN(Number(seconds))) return "--";
-
-  const value = Number(seconds);
-
-  if (value < 60) {
-    return `${Math.round(value)} sec`;
-  }
-
-  const mins = Math.floor(value / 60);
-  const secs = Math.round(value % 60);
-
+function formatETA(eta) {
+  if (eta == null || Number.isNaN(Number(eta))) return "--";
+  const seconds = Number(eta);
+  if (seconds <= 0) return "--";
+  if (seconds < 60) return `${Math.round(seconds)} sec`;
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.round(seconds % 60);
   if (secs === 0) return `${mins} min`;
   return `${mins} min ${secs} sec`;
 }
 
 function formatSpeed(speed) {
   if (speed == null || Number.isNaN(Number(speed))) return "--";
-  return Number(speed).toFixed(3);
+  const kmh = Number(speed);
+  if (kmh < 1) return "--";
+  return `${kmh.toFixed(1)} km/h`;
 }
 
 function getLiveLocationText(data) {
   if (!data) return "Waiting for location...";
-
-  if (data.halted) {
-    return data.currentStop || "At stop";
-  }
-
+  if (data.halted) return data.currentStop || "At stop";
   if (data.currentStop && data.nextStop) {
     return `Between ${data.currentStop} and ${data.nextStop}`;
   }
-
   return data.currentStop || "On route";
 }
 
 function formatLastUpdated(timestamp) {
   if (!timestamp) return "--";
-
   const diff = Math.floor((Date.now() - timestamp) / 1000);
-
   if (diff < 5) return "Just now";
   if (diff < 60) return `${diff}s ago`;
-
   const mins = Math.floor(diff / 60);
   return `${mins}m ago`;
 }
@@ -121,14 +98,15 @@ function formatLastUpdated(timestamp) {
 export default function Monitor() {
   const { busId } = useParams();
 
-  const [bus, setBus] = useState(null);
-  const [locationName, setLocationName] = useState("Waiting for location...");
-  const [bookmarked, setBookmarked] = useState(false);
-  const [rating, setRating] = useState(0);
-  const [feedback, setFeedback] = useState("");
-
+  // ── All state declarations first ─────────────────────────────────────────
+  const [user, setUser]                     = useState(null);
+  const [bus, setBus]                       = useState(null);
+  const [locationName, setLocationName]     = useState("Waiting for location...");
+  const [bookmarked, setBookmarked]         = useState(false);
+  const [rating, setRating]                 = useState(0);
+  const [feedback, setFeedback]             = useState("");
   const [connectionStatus, setConnectionStatus] = useState("connecting");
-  const [lastUpdated, setLastUpdated] = useState(null);
+  const [lastUpdated, setLastUpdated]       = useState(null);
 
   const [previousRatings] = useState([
     { rating: 4, comment: "Bus was on time" },
@@ -142,18 +120,69 @@ export default function Monitor() {
     return total / previousRatings.length;
   }, [previousRatings]);
 
+  // ── Fetch current user ────────────────────────────────────────────────────
   useEffect(() => {
-    function onConnect() {
-      setConnectionStatus("live");
+    async function fetchUser() {
+      try {
+        const res = await fetch(`${API_BASE}/api/auth/me`, {
+          credentials: "include",
+        });
+        const data = await res.json();
+        setUser(data.user || null);
+      } catch (err) {
+        console.error("Failed to fetch user:", err);
+      }
+    }
+    fetchUser();
+  }, []);
+
+  // ── Fetch bookmarks after user loads ──────────────────────────────────────
+  useEffect(() => {
+    if (!user) return;
+
+    async function fetchBookmarks() {
+      try {
+        const res = await fetch(
+          `${API_BASE}/api/buses/bookmarks/${user.id}`
+        );
+        const json = await res.json();
+        const bookmarksArray = Array.isArray(json) ? json : json.bookmarks || [];
+        const isBookmarked = bookmarksArray.some(
+          (b) => String(b.bus_id) === String(busId)
+        );
+        setBookmarked(isBookmarked);
+      } catch (err) {
+        console.error("Failed to fetch bookmarks", err);
+      }
     }
 
-    function onDisconnect() {
+    fetchBookmarks();
+  }, [user, busId]);
+
+  // ── Socket connection ─────────────────────────────────────────────────────
+  useEffect(() => {
+    const selectedCity = JSON.parse(
+      localStorage.getItem("selectedCity") || "null"
+    );
+
+    const socket = io(API_BASE, { withCredentials: true });
+
+    function onConnect() {
+      console.log("monitor socket connected:", socket.id);
+      setConnectionStatus("live");
+      if (selectedCity?.id) {
+        socket.emit("joinCity", Number(selectedCity.id));
+      }
+    }
+
+    function onDisconnect(reason) {
+      console.log("monitor socket disconnected:", reason);
       setConnectionStatus("disconnected");
     }
 
     function handleBusUpdate(data) {
+      console.log("monitor bus:update payload", data);
       if (String(data.id) !== String(busId)) return;
-
       setBus(data);
       setLocationName(getLiveLocationText(data));
       setLastUpdated(Date.now());
@@ -162,39 +191,56 @@ export default function Monitor() {
 
     socket.on("connect", onConnect);
     socket.on("disconnect", onDisconnect);
+    socket.on("connect_error", (err) => {
+      console.error("monitor socket connect error:", err.message);
+    });
     socket.on("bus:update", handleBusUpdate);
 
-    if (socket.connected) {
-      setConnectionStatus("live");
-    }
+    if (socket.connected) onConnect();
 
     return () => {
+      if (selectedCity?.id) socket.emit("leaveCity", selectedCity.id);
       socket.off("connect", onConnect);
       socket.off("disconnect", onDisconnect);
       socket.off("bus:update", handleBusUpdate);
+      socket.disconnect();
     };
   }, [busId]);
 
+  // ── Stale connection check ────────────────────────────────────────────────
   useEffect(() => {
     if (!lastUpdated) return;
-
     const interval = setInterval(() => {
       const diff = Date.now() - lastUpdated;
-
       if (diff > 15000) {
         setConnectionStatus((prev) =>
           prev === "disconnected" ? prev : "stale"
         );
       }
     }, 2000);
-
     return () => clearInterval(interval);
   }, [lastUpdated]);
 
-  function toggleBookmark() {
-    setBookmarked((prev) => !prev);
+  // ── Toggle bookmark ───────────────────────────────────────────────────────
+  async function toggleBookmark() {
+    if (!user || !bus) return;
+    try {
+      setBookmarked((prev) => !prev);
+      const res = await fetch(`${API_BASE}/api/buses/bookmark/toggle`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_id: user.id, bus_id: bus.id }),
+      });
+      const data = await res.json();
+      if (!data.success) throw new Error("Toggle failed");
+      console.log("Bookmark:", data.action);
+    } catch (err) {
+      console.error(err);
+      setBookmarked((prev) => !prev);
+    }
   }
 
+  // ── Submit feedback ───────────────────────────────────────────────────────
   function submitFeedback() {
     console.log("feedback submit:", { busId, rating, feedback });
     alert("Feedback captured locally for now.");
@@ -202,34 +248,24 @@ export default function Monitor() {
     setFeedback("");
   }
 
+  // ── Status badge helpers ──────────────────────────────────────────────────
   function getStatusBadgeClass() {
-    if (connectionStatus === "connecting") {
-      return "bg-gray-100 text-gray-600";
-    }
-
-    if (connectionStatus === "disconnected") {
-      return "bg-red-50 text-red-600";
-    }
-
-    if (connectionStatus === "stale") {
-      return "bg-yellow-50 text-yellow-700";
-    }
-
-    if (bus?.halted) {
-      return "bg-orange-50 text-orange-600";
-    }
-
+    if (connectionStatus === "connecting")  return "bg-gray-100 text-gray-600";
+    if (connectionStatus === "disconnected") return "bg-red-50 text-red-600";
+    if (connectionStatus === "stale")       return "bg-yellow-50 text-yellow-700";
+    if (bus?.halted)                        return "bg-orange-50 text-orange-600";
     return "bg-green-50 text-green-600";
   }
 
   function getStatusBadgeText() {
-    if (connectionStatus === "connecting") return "Connecting...";
+    if (connectionStatus === "connecting")  return "Connecting...";
     if (connectionStatus === "disconnected") return "Disconnected";
-    if (connectionStatus === "stale") return "Updates delayed";
-    if (bus?.halted) return "Bus halted";
+    if (connectionStatus === "stale")       return "Updates delayed";
+    if (bus?.halted)                        return "Bus halted";
     return "Bus moving";
   }
 
+  // ── Waiting screen ────────────────────────────────────────────────────────
   if (!bus) {
     return (
       <div className="flex h-screen items-center justify-center bg-gray-100 px-4">
@@ -248,16 +284,17 @@ export default function Monitor() {
     );
   }
 
+  // ── Main render ───────────────────────────────────────────────────────────
   return (
     <div className="h-screen bg-gray-100">
-      {/* MOBILE LAYOUT */}
+
+      {/* ── MOBILE LAYOUT ── */}
       <div className="flex h-full flex-col lg:hidden">
         <div className="z-[1000] border-b bg-white px-4 py-3 shadow-sm">
           <div className="flex items-center gap-3">
             <div className="rounded-xl bg-orange-500 p-2 text-white">
               <BusFront size={18} />
             </div>
-
             <div className="min-w-0 flex-1">
               <div className="truncate text-lg font-bold text-gray-800">
                 Bus #{bus.id}
@@ -266,10 +303,7 @@ export default function Monitor() {
                 Route {bus.route_id} monitoring
               </div>
             </div>
-
-            <div
-              className={`rounded-full px-3 py-1 text-xs font-medium ${getStatusBadgeClass()}`}
-            >
+            <div className={`rounded-full px-3 py-1 text-xs font-medium ${getStatusBadgeClass()}`}>
               {getStatusBadgeText()}
             </div>
           </div>
@@ -280,21 +314,12 @@ export default function Monitor() {
             <div className="border-b bg-gray-50 px-4 py-3">
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <div className="text-sm font-semibold text-gray-800">
-                    Live map view
-                  </div>
-                  <div className="text-xs text-gray-500">
-                    Bus position updates in real time
-                  </div>
+                  <div className="text-sm font-semibold text-gray-800">Live map view</div>
+                  <div className="text-xs text-gray-500">Bus position updates in real time</div>
                 </div>
-
                 <div className="text-right">
-                  <div className="text-xs font-medium text-gray-700">
-                    {getStatusBadgeText()}
-                  </div>
-                  <div className="text-[11px] text-gray-500">
-                    Updated {formatLastUpdated(lastUpdated)}
-                  </div>
+                  <div className="text-xs font-medium text-gray-700">{getStatusBadgeText()}</div>
+                  <div className="text-[11px] text-gray-500">Updated {formatLastUpdated(lastUpdated)}</div>
                 </div>
               </div>
             </div>
@@ -321,28 +346,21 @@ export default function Monitor() {
 
           <div className="max-h-[calc(42vh-24px)] space-y-4 overflow-y-auto">
             <section className="rounded-2xl border bg-orange-50/70 p-4">
-              <div className="mb-3 text-sm font-semibold text-gray-800">
-                Live details
-              </div>
+              <div className="mb-3 text-sm font-semibold text-gray-800">Live details</div>
 
               <div className="mb-3 flex items-start gap-3">
                 <div className="mt-0.5 rounded-lg bg-white p-2 text-orange-500 shadow-sm">
                   <MapPin size={16} />
                 </div>
-
                 <div className="min-w-0">
                   <div className="text-xs text-gray-500">Current location</div>
-                  <div className="text-sm font-medium text-gray-800">
-                    {locationName}
-                  </div>
+                  <div className="text-sm font-medium text-gray-800">{locationName}</div>
                 </div>
               </div>
 
               <div className="mb-3 rounded-xl border border-white/70 bg-white/80 px-3 py-2">
                 <div className="text-xs text-gray-500">Live update status</div>
-                <div
-                  className={`mt-1 inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${getStatusBadgeClass()}`}
-                >
+                <div className={`mt-1 inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${getStatusBadgeClass()}`}>
                   {getStatusBadgeText()}
                 </div>
               </div>
@@ -354,32 +372,23 @@ export default function Monitor() {
                     {bus.nextStop || "--"}
                   </div>
                 </div>
-
                 <div className="rounded-xl bg-white p-3 shadow-sm">
                   <div className="text-xs text-gray-500">Status</div>
-                  <div
-                    className={`mt-1 text-sm font-semibold ${
-                      bus.halted ? "text-orange-600" : "text-green-600"
-                    }`}
-                  >
+                  <div className={`mt-1 text-sm font-semibold ${bus.halted ? "text-orange-600" : "text-green-600"}`}>
                     {bus.halted ? "HALTED" : "MOVING"}
                   </div>
                 </div>
-
                 <div className="rounded-xl bg-white p-3 shadow-sm">
                   <div className="flex items-center gap-1 text-xs text-gray-500">
-                    <Clock3 size={13} />
-                    ETA
+                    <Clock3 size={13} /> ETA
                   </div>
                   <div className="mt-1 text-sm font-semibold text-gray-800">
                     {formatETA(bus.eta)}
                   </div>
                 </div>
-
                 <div className="rounded-xl bg-white p-3 shadow-sm">
                   <div className="flex items-center gap-1 text-xs text-gray-500">
-                    <Gauge size={13} />
-                    Speed
+                    <Gauge size={13} /> Speed
                   </div>
                   <div className="mt-1 text-sm font-semibold text-gray-800">
                     {formatSpeed(bus.speed)}
@@ -408,14 +417,9 @@ export default function Monitor() {
 
             <section className="rounded-2xl border bg-white p-4">
               <div className="mb-3 flex items-center justify-between">
-                <div className="text-sm font-semibold text-gray-800">
-                  Rate this bus
-                </div>
-                <div className="text-sm font-semibold text-yellow-600">
-                  ⭐ {avgRating.toFixed(1)}
-                </div>
+                <div className="text-sm font-semibold text-gray-800">Rate this bus</div>
+                <div className="text-sm font-semibold text-yellow-600">⭐ {avgRating.toFixed(1)}</div>
               </div>
-
               <div className="mb-3 flex gap-2">
                 {[1, 2, 3, 4, 5].map((star) => (
                   <button
@@ -426,16 +430,11 @@ export default function Monitor() {
                   >
                     <Star
                       size={20}
-                      className={
-                        star <= rating
-                          ? "fill-yellow-500 text-yellow-500"
-                          : "text-gray-300"
-                      }
+                      className={star <= rating ? "fill-yellow-500 text-yellow-500" : "text-gray-300"}
                     />
                   </button>
                 ))}
               </div>
-
               <textarea
                 className="w-full rounded-xl border border-gray-200 p-3 text-sm text-gray-700 outline-none transition placeholder:text-gray-400 focus:border-orange-300 focus:ring focus:ring-orange-200"
                 rows="3"
@@ -443,7 +442,6 @@ export default function Monitor() {
                 value={feedback}
                 onChange={(e) => setFeedback(e.target.value)}
               />
-
               <button
                 type="button"
                 onClick={submitFeedback}
@@ -454,16 +452,11 @@ export default function Monitor() {
             </section>
 
             <section className="rounded-2xl border bg-white p-4">
-              <div className="mb-3 text-sm font-semibold text-gray-800">
-                Passenger feedback
-              </div>
-
+              <div className="mb-3 text-sm font-semibold text-gray-800">Passenger feedback</div>
               <div className="space-y-3">
                 {previousRatings.map((item, index) => (
                   <div key={index} className="rounded-xl border bg-gray-50 p-3">
-                    <div className="mb-1 text-sm text-yellow-500">
-                      {"⭐".repeat(item.rating)}
-                    </div>
+                    <div className="mb-1 text-sm text-yellow-500">{"⭐".repeat(item.rating)}</div>
                     <div className="text-sm text-gray-600">{item.comment}</div>
                   </div>
                 ))}
@@ -473,7 +466,7 @@ export default function Monitor() {
         </div>
       </div>
 
-      {/* DESKTOP LAYOUT */}
+      {/* ── DESKTOP LAYOUT ── */}
       <div className="hidden h-full lg:block">
         <div className="h-full p-4 md:p-5">
           <div className="flex h-full gap-4">
@@ -483,41 +476,30 @@ export default function Monitor() {
                   <div className="rounded-xl bg-white/15 p-2">
                     <BusFront size={22} />
                   </div>
-
                   <div>
                     <div className="text-2xl font-bold">Bus #{bus.id}</div>
-                    <div className="text-sm text-orange-50">
-                      Route {bus.route_id} monitoring
-                    </div>
+                    <div className="text-sm text-orange-50">Route {bus.route_id} monitoring</div>
                   </div>
                 </div>
               </div>
 
               <div className="h-[calc(100%-84px)] space-y-4 overflow-y-auto px-4 py-4">
                 <section className="rounded-xl border bg-orange-50/70 p-4">
-                  <div className="mb-3 text-sm font-semibold text-gray-800">
-                    Live details
-                  </div>
-
+                  <div className="mb-3 text-sm font-semibold text-gray-800">Live details</div>
                   <div className="space-y-3">
                     <div className="flex items-start gap-3">
                       <div className="mt-0.5 rounded-lg bg-white p-2 text-orange-500 shadow-sm">
                         <MapPin size={16} />
                       </div>
-
                       <div>
                         <div className="text-xs text-gray-500">Current location</div>
-                        <div className="text-sm font-medium text-gray-800">
-                          {locationName}
-                        </div>
+                        <div className="text-sm font-medium text-gray-800">{locationName}</div>
                       </div>
                     </div>
 
                     <div className="rounded-xl border border-white/70 bg-white/80 px-3 py-2">
                       <div className="text-xs text-gray-500">Live update status</div>
-                      <div
-                        className={`mt-1 inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${getStatusBadgeClass()}`}
-                      >
+                      <div className={`mt-1 inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${getStatusBadgeClass()}`}>
                         {getStatusBadgeText()}
                       </div>
                       <div className="mt-1 text-xs text-gray-500">
@@ -532,32 +514,23 @@ export default function Monitor() {
                           {bus.nextStop || "--"}
                         </div>
                       </div>
-
                       <div className="rounded-lg bg-white p-3 shadow-sm">
                         <div className="text-xs text-gray-500">Status</div>
-                        <div
-                          className={`mt-1 text-sm font-semibold ${
-                            bus.halted ? "text-orange-600" : "text-green-600"
-                          }`}
-                        >
+                        <div className={`mt-1 text-sm font-semibold ${bus.halted ? "text-orange-600" : "text-green-600"}`}>
                           {bus.halted ? "HALTED" : "MOVING"}
                         </div>
                       </div>
-
                       <div className="rounded-lg bg-white p-3 shadow-sm">
                         <div className="flex items-center gap-1 text-xs text-gray-500">
-                          <Clock3 size={13} />
-                          ETA
+                          <Clock3 size={13} /> ETA
                         </div>
                         <div className="mt-1 text-sm font-semibold text-gray-800">
                           {formatETA(bus.eta)}
                         </div>
                       </div>
-
                       <div className="rounded-lg bg-white p-3 shadow-sm">
                         <div className="flex items-center gap-1 text-xs text-gray-500">
-                          <Gauge size={13} />
-                          Speed
+                          <Gauge size={13} /> Speed
                         </div>
                         <div className="mt-1 text-sm font-semibold text-gray-800">
                           {formatSpeed(bus.speed)}
@@ -583,14 +556,9 @@ export default function Monitor() {
 
                 <section className="rounded-xl border bg-white p-4">
                   <div className="mb-3 flex items-center justify-between">
-                    <div className="text-sm font-semibold text-gray-800">
-                      Rate this bus
-                    </div>
-                    <div className="text-sm font-semibold text-yellow-600">
-                      ⭐ {avgRating.toFixed(1)}
-                    </div>
+                    <div className="text-sm font-semibold text-gray-800">Rate this bus</div>
+                    <div className="text-sm font-semibold text-yellow-600">⭐ {avgRating.toFixed(1)}</div>
                   </div>
-
                   <div className="mb-3 flex gap-2">
                     {[1, 2, 3, 4, 5].map((star) => (
                       <button
@@ -601,16 +569,11 @@ export default function Monitor() {
                       >
                         <Star
                           size={20}
-                          className={
-                            star <= rating
-                              ? "fill-yellow-500 text-yellow-500"
-                              : "text-gray-300"
-                          }
+                          className={star <= rating ? "fill-yellow-500 text-yellow-500" : "text-gray-300"}
                         />
                       </button>
                     ))}
                   </div>
-
                   <textarea
                     className="w-full rounded-xl border border-gray-200 p-3 text-sm text-gray-700 outline-none transition placeholder:text-gray-400 focus:border-orange-300 focus:ring focus:ring-orange-200"
                     rows="3"
@@ -618,7 +581,6 @@ export default function Monitor() {
                     value={feedback}
                     onChange={(e) => setFeedback(e.target.value)}
                   />
-
                   <button
                     type="button"
                     onClick={submitFeedback}
@@ -629,16 +591,11 @@ export default function Monitor() {
                 </section>
 
                 <section className="rounded-xl border bg-white p-4">
-                  <div className="mb-3 text-sm font-semibold text-gray-800">
-                    Passenger feedback
-                  </div>
-
+                  <div className="mb-3 text-sm font-semibold text-gray-800">Passenger feedback</div>
                   <div className="space-y-3">
                     {previousRatings.map((item, index) => (
                       <div key={index} className="rounded-xl border bg-gray-50 p-3">
-                        <div className="mb-1 text-sm text-yellow-500">
-                          {"⭐".repeat(item.rating)}
-                        </div>
+                        <div className="mb-1 text-sm text-yellow-500">{"⭐".repeat(item.rating)}</div>
                         <div className="text-sm text-gray-600">{item.comment}</div>
                       </div>
                     ))}
@@ -651,18 +608,11 @@ export default function Monitor() {
               <div className="flex h-full flex-col rounded-2xl border bg-white p-3 shadow-sm">
                 <div className="mb-3 flex items-center justify-between rounded-xl border bg-gray-50 px-4 py-3">
                   <div>
-                    <div className="text-sm font-semibold text-gray-800">
-                      Live map view
-                    </div>
-                    <div className="text-xs text-gray-500">
-                      Bus position updates in real time
-                    </div>
+                    <div className="text-sm font-semibold text-gray-800">Live map view</div>
+                    <div className="text-xs text-gray-500">Bus position updates in real time</div>
                   </div>
-
                   <div className="text-right">
-                    <div
-                      className={`inline-flex rounded-full px-3 py-1 text-xs font-medium ${getStatusBadgeClass()}`}
-                    >
+                    <div className={`inline-flex rounded-full px-3 py-1 text-xs font-medium ${getStatusBadgeClass()}`}>
                       {getStatusBadgeText()}
                     </div>
                     <div className="mt-1 text-[11px] text-gray-500">

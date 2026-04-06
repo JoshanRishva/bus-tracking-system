@@ -1,9 +1,11 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
-const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:5001";
+const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3000";
 
 export default function Register() {
+  const navigate = useNavigate();
+
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -17,7 +19,6 @@ export default function Register() {
     setLoading(true);
 
     try {
-      // 1) Register (public register -> passenger)
       const regRes = await fetch(`${API_BASE}/api/auth/register`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -25,27 +26,13 @@ export default function Register() {
         body: JSON.stringify({ name, email, password }),
       });
 
+      const regData = await regRes.json().catch(() => ({}));
+
       if (!regRes.ok) {
-        const data = await regRes.json().catch(() => ({}));
-        throw new Error(data.message || "Registration failed");
+        throw new Error(regData.message || "Registration failed");
       }
 
-      // 2) Auto login immediately
-      const loginRes = await fetch(`${API_BASE}/api/auth/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ email, password }),
-      });
-
-      if (!loginRes.ok) {
-        // if auto-login fails, still allow user to go login
-        window.location.href = "/login";
-        return;
-      }
-
-      // 3) Go dashboard
-      window.location.href = "/dashboard";
+      navigate("/dashboard");
     } catch (err) {
       setError(err.message || "Something went wrong");
     } finally {
@@ -56,7 +43,6 @@ export default function Register() {
   return (
     <div className="bg-white">
       <div className="flex min-h-screen justify-center">
-        {/* Left image */}
         <div
           className="hidden bg-cover lg:block lg:w-2/3"
           style={{
@@ -74,7 +60,6 @@ export default function Register() {
           </div>
         </div>
 
-        {/* Right panel */}
         <div className="flex w-full max-w-md items-center px-6 lg:w-2/6">
           <div className="w-full">
             <div className="text-center">
@@ -92,8 +77,7 @@ export default function Register() {
               <div>
                 <label className="mb-2 block text-sm text-gray-600">Name</label>
                 <input
-                  className="block w-full rounded-md border border-gray-200 bg-white px-4 py-2 text-gray-700 placeholder-gray-400
-                             focus:border-orange-400 focus:outline-none focus:ring focus:ring-orange-300/50"
+                  className="block w-full rounded-md border border-gray-200 bg-white px-4 py-2 text-gray-700 placeholder-gray-400 focus:border-orange-400 focus:outline-none focus:ring focus:ring-orange-300/50"
                   type="text"
                   placeholder="Your Name"
                   value={name}
@@ -107,8 +91,7 @@ export default function Register() {
                   Email Address
                 </label>
                 <input
-                  className="block w-full rounded-md border border-gray-200 bg-white px-4 py-2 text-gray-700 placeholder-gray-400
-                             focus:border-orange-400 focus:outline-none focus:ring focus:ring-orange-300/50"
+                  className="block w-full rounded-md border border-gray-200 bg-white px-4 py-2 text-gray-700 placeholder-gray-400 focus:border-orange-400 focus:outline-none focus:ring focus:ring-orange-300/50"
                   type="email"
                   placeholder="example@example.com"
                   value={email}
@@ -118,10 +101,11 @@ export default function Register() {
               </div>
 
               <div>
-                <label className="mb-2 block text-sm text-gray-600">Password</label>
+                <label className="mb-2 block text-sm text-gray-600">
+                  Password
+                </label>
                 <input
-                  className="block w-full rounded-md border border-gray-200 bg-white px-4 py-2 text-gray-700 placeholder-gray-400
-                             focus:border-orange-400 focus:outline-none focus:ring focus:ring-orange-300/50"
+                  className="block w-full rounded-md border border-gray-200 bg-white px-4 py-2 text-gray-700 placeholder-gray-400 focus:border-orange-400 focus:outline-none focus:ring focus:ring-orange-300/50"
                   type="password"
                   placeholder="Create Password"
                   value={password}
@@ -132,8 +116,7 @@ export default function Register() {
 
               <button
                 disabled={loading}
-                className="w-full rounded-md bg-orange-500 px-4 py-2 font-semibold text-white transition
-                           hover:bg-orange-600 disabled:cursor-not-allowed disabled:opacity-70"
+                className="w-full rounded-md bg-orange-500 px-4 py-2 font-semibold text-white transition hover:bg-orange-600 disabled:cursor-not-allowed disabled:opacity-70"
               >
                 {loading ? "Creating..." : "Create Account"}
               </button>

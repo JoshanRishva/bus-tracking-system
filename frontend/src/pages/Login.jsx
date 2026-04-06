@@ -1,9 +1,11 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
-const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:5001";
+const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3000";
 
 export default function Login() {
+  const navigate = useNavigate();
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
 
@@ -23,12 +25,13 @@ export default function Login() {
         body: JSON.stringify({ email, password }),
       });
 
+      const data = await loginRes.json().catch(() => ({}));
+
       if (!loginRes.ok) {
-        const data = await loginRes.json().catch(() => ({}));
         throw new Error(data.message || "Login failed");
       }
 
-      window.location.href = "/dashboard";
+      navigate("/select-city");
     } catch (err) {
       setError(err.message || "Something went wrong");
     } finally {
@@ -39,7 +42,6 @@ export default function Login() {
   return (
     <div className="min-h-screen bg-gradient-to-br from-orange-50 via-white to-orange-100">
       <div className="grid min-h-screen lg:grid-cols-2">
-        {/* Left Section */}
         <div
           className="relative hidden lg:flex items-center justify-center overflow-hidden"
           style={{
@@ -82,7 +84,6 @@ export default function Login() {
           </div>
         </div>
 
-        {/* Right Section */}
         <div className="flex items-center justify-center px-5 py-10 sm:px-8 lg:px-12">
           <div className="w-full max-w-md">
             <div className="rounded-3xl border border-orange-100 bg-white/90 p-8 shadow-xl backdrop-blur-md sm:p-10">
@@ -122,12 +123,6 @@ export default function Login() {
                     <label className="block text-sm font-medium text-gray-700">
                       Password
                     </label>
-                    <button
-                      type="button"
-                      className="text-sm font-medium text-orange-500 hover:text-orange-600"
-                    >
-                      Forgot password?
-                    </button>
                   </div>
 
                   <input

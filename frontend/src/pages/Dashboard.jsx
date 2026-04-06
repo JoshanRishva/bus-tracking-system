@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import { io } from "socket.io-client";
 import { useNavigate } from "react-router-dom";
-import { Menu } from "lucide-react";
+import { Menu, MapPin } from "lucide-react";
 import SidebarMenu from "../components/SidebarMenu";
 
-const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:5001";
+const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3000";
 const SOCKET_URL = API_BASE;
 
 export default function Dashboard() {
   const navigate = useNavigate();
-
+const [searchMode, setSearchMode] = useState("route");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [initialLoad, setInitialLoad] = useState(true);
 
   const [socketStatus, setSocketStatus] = useState("disconnected");
   const [loadingBuses, setLoadingBuses] = useState(true);
@@ -23,6 +24,14 @@ export default function Dashboard() {
 
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
+
+  const [cities, setCities] = useState([]);
+  const [selectedCity, setSelectedCity] = useState(() => {
+    const saved = localStorage.getItem("selectedCity");
+    return saved ? JSON.parse(saved) : null;
+  });
+  const [cityModalOpen, setCityModalOpen] = useState(false);
+  const [loadingCities, setLoadingCities] = useState(false);
 
   const isOperator = user?.role === "operator";
 
@@ -53,108 +62,225 @@ export default function Dashboard() {
   }, []);
 
   useEffect(() => {
-    const s = io(SOCKET_URL, {
-      withCredentials: true,
-    });
+    if (!authLoading && !selectedCity) {
+      navigate("/select-city");
+    }
+  }, [authLoading, selectedCity, navigate]);
 
-    s.on("connect", () => {
-      console.log("socket connected:", s.id);
-      setSocketStatus("connected");
-    });
+  useEffect(() => {
+    if (selectedCity) {
+      localStorage.setItem("selectedCity", JSON.stringify(selectedCity));
+    } else {
+      localStorage.removeItem("selectedCity");
+    }
+  }, [selectedCity]);
 
-    s.on("disconnect", (reason) => {
-      console.log("socket disconnected:", reason);
-      setSocketStatus("disconnected");
-    });
+  useEffect(() => {
+    async function fetchCities() {
+      try {
+        setLoadingCities(true);
 
-    s.on("connect_error", (err) => {
-      console.error("socket connect error:", err.message);
-    });
+        const res = await fetch(`${API_BASE}/api/cities`, {
+          credentials: "include",
+        });
 
-    s.on("bus:update", (payload) => {
-      if (!payload || payload.id == null) return;
+        const data = await res.json();
 
-      setLoadingBuses(false);
-
-      const id = Number(payload.id);
-
-      const routeId =
-        payload.routeId != null
-          ? Number(payload.routeId)
-          : payload.route_id != null
-          ? Number(payload.route_id)
-          : undefined;
-
-      const halted =
-        payload.halted != null ? Number(payload.halted) : undefined;
-
-      const status =
-        halted === 1 ? "halted" : halted === 0 ? "moving" : undefined;
-
-      const nextData = {
-        id,
-        routeId,
-        eta: payload.eta != null ? Number(payload.eta) : undefined,
-        status,
-        currentStop: payload.currentStop,
-        nextStop: payload.nextStop,
-      };
-
-      setBuses((prev) => {
-        const idx = prev.findIndex((b) => b.id === id);
-
-        if (idx === -1) {
-          return [
-            {
-              id,
-              routeId: routeId ?? "--",
-              currentStop: nextData.currentStop ?? "--",
-              nextStop: nextData.nextStop ?? "--",
-              eta: nextData.eta ?? 0,
-              status: status ?? "moving",
-            },
-            ...prev,
-          ];
+        if (!res.ok) {
+          throw new Error(data.message || "Failed to fetch cities");
         }
 
-        const copy = [...prev];
-        copy[idx] = {
-          ...copy[idx],
-          routeId: routeId ?? copy[idx].routeId,
-          eta: nextData.eta ?? copy[idx].eta,
-          status: status ?? copy[idx].status,
-          currentStop: nextData.currentStop ?? copy[idx].currentStop,
-          nextStop: nextData.nextStop ?? copy[idx].nextStop,
-        };
-        return copy;
-      });
-    });
+        setCities(data.data || []);
+      } catch (err) {
+        console.error("Failed to fetch cities:", err);
+      } finally {
+        setLoadingCities(false);
+      }
+    }
 
-    s.on("bus:update_all", (arr) => {
-      if (!Array.isArray(arr)) return;
-
-      setLoadingBuses(false);
-
-      setBuses(
-        arr.map((x) => ({
-          id: Number(x.id),
-          routeId:
-            x.routeId != null || x.route_id != null
-              ? Number(x.routeId ?? x.route_id)
-              : "--",
-          currentStop: x.currentStop ?? "--",
-          nextStop: x.nextStop ?? "--",
-          eta: Number(x.eta ?? 0),
-          status: Number(x.halted ?? 0) === 1 ? "halted" : "moving",
-        }))
-      );
-    });
-
-    return () => s.disconnect();
+    fetchCities();
   }, []);
 
-  const filtered = useMemo(() => {
+useEffect(() => {
+    setBuses([]);
+    setLoadingBuses(true);
+    setInitialLoad(true);
+    setFrom("");
+    setTo("");
+    setQuery("");
+  }, [selectedCity]);
+
+  useEffect(() => {
+    if (!selectedCity) {
+      setBuses([]);
+      setLoadingBuses(false);
+      return;
+    }
+
+    async function loadCityBuses() {
+      try {
+        setLoadingBuses(true);
+
+        const res = await fetch(`${API_BASE}/api/buses/city/${selectedCity.id}`, {
+          credentials: "include",
+        });
+
+        const data = await res.json();
+
+        if (!res.ok) {
+          throw new Error(data.message || "Failed to fetch city buses");
+        }
+
+        setBuses(
+          (data.data || []).map((b) => ({
+            id: Number(b.id),
+            routeId: b.route_id ?? "--",
+            currentStop: b.currentStop ?? "--",
+            nextStop: b.nextStop ?? "--",
+            eta: Number(b.eta ?? 0),
+            lat: b.lat != null ? Number(b.lat) : null,
+            lng: b.lng != null ? Number(b.lng) : null,
+            status:
+              (b.status || "").toLowerCase() === "inactive" ||
+              (b.status || "").toLowerCase() === "maintenance" ||
+              (b.status || "").toLowerCase() === "offline"
+                ? "halted"
+                : "moving",
+            cityId: Number(b.city_id),
+          }))
+        );
+      } catch (err) {
+        console.error("Failed to load city buses:", err);
+        setBuses([]);
+      } finally {
+        setLoadingBuses(false);
+        setInitialLoad(false);
+      }
+    }
+
+    loadCityBuses();
+  }, [selectedCity]);
+
+  useEffect(() => {
+  const s = io(SOCKET_URL, {
+    withCredentials: true,
+  });
+
+  s.on("connect", () => {
+    console.log("socket connected:", s.id);
+      console.log("Joining city:", selectedCity?.id, typeof selectedCity?.id);
+    setSocketStatus("connected");
+
+    if (selectedCity?.id) {
+     const cityId = Number(selectedCity.id);
+    console.log("Joining city:", cityId, typeof cityId); // should say "number"
+    s.emit("joinCity", cityId);
+    }
+   // console.log("🟡 Selected city from localStorage:", selectedCity);
+  });
+
+  s.on("disconnect", (reason) => {
+    console.log("socket disconnected:", reason);
+    setSocketStatus("disconnected");
+  });
+
+  s.on("connect_error", (err) => {
+    console.error("socket connect error:", err.message);
+  });
+
+ s.on("bus:update", (payload) => {
+  console.log("🚌 bus:update received:", JSON.stringify(payload));
+
+    if (!payload || payload.id == null || !selectedCity) return;
+
+    const cityId =
+      payload.cityId != null
+        ? Number(payload.cityId)
+        : payload.city_id != null
+        ? Number(payload.city_id)
+        : null;
+
+    if (cityId !== Number(selectedCity.id)) {
+      return;
+    }
+
+    //setLoadingBuses(false);
+
+    const id = Number(payload.id);
+
+    const routeId =
+      payload.routeId != null
+        ? Number(payload.routeId)
+        : payload.route_id != null
+        ? Number(payload.route_id)
+        : undefined;
+
+    const halted =
+      payload.halted != null ? Number(payload.halted) : undefined;
+
+    const status =
+      halted === 1 ? "halted" : halted === 0 ? "moving" : undefined;
+
+    const nextData = {
+      id,
+      routeId,
+      cityId,
+      eta: payload.eta != null ? Number(payload.eta) : undefined,
+      status,
+      currentStop: payload.currentStop ?? "--",
+      nextStop: payload.nextStop ?? "--",
+      lat: payload.lat != null ? Number(payload.lat) : null,
+      lng: payload.lng != null ? Number(payload.lng) : null,
+    };
+
+    setBuses((prev) => {
+      const idx = prev.findIndex((b) => b.id === id);
+
+      if (idx === -1) {
+        return [
+          {
+            id,
+            routeId: nextData.routeId ?? "--",
+            cityId: nextData.cityId,
+            currentStop: nextData.currentStop,
+            nextStop: nextData.nextStop,
+            eta: nextData.eta ?? 0,
+            lat: nextData.lat,
+            lng: nextData.lng,
+            status: nextData.status ?? "moving",
+          },
+          ...prev,
+        ];
+      }
+
+      const copy = [...prev];
+      copy[idx] = {
+        ...copy[idx],
+        routeId: nextData.routeId ?? copy[idx].routeId,
+        cityId: nextData.cityId,
+        currentStop: nextData.currentStop ?? copy[idx].currentStop,
+        nextStop: nextData.nextStop ?? copy[idx].nextStop,
+        eta: nextData.eta ?? copy[idx].eta,
+        lat: nextData.lat ?? copy[idx].lat,
+        lng: nextData.lng ?? copy[idx].lng,
+        status: nextData.status ?? copy[idx].status,
+      };
+
+      return copy;
+    });
+  });
+
+  return () => {
+    if (selectedCity?.id) {
+      s.emit("leaveCity", selectedCity.id);
+    }
+    s.disconnect();
+  };
+}, [selectedCity]);
+
+      const filtered = useMemo(() => {
     return buses.filter((b) => {
+      if (!b.id) return false;
       const cur = (b.currentStop || "").toLowerCase();
       const nxt = (b.nextStop || "").toLowerCase();
       const q = query.toLowerCase();
@@ -276,6 +402,11 @@ export default function Dashboard() {
     navigate("/help");
   }
 
+  function handleChangeCity() {
+    setMenuOpen(false);
+    setCityModalOpen(true);
+  }
+
   async function handleSignOut() {
     setMenuOpen(false);
 
@@ -289,13 +420,20 @@ export default function Dashboard() {
     }
 
     setUser(null);
+    localStorage.removeItem("selectedCity");
+    setSelectedCity(null);
     navigate("/login");
+  }
+
+  function handleSelectCity(city) {
+    setSelectedCity(city);
+    setCityModalOpen(false);
   }
 
   if (authLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-gray-100">
-        <div className="rounded-xl bg-white px-6 py-4 shadow-sm border text-gray-600">
+        <div className="rounded-xl border bg-white px-6 py-4 text-gray-600 shadow-sm">
           Loading dashboard...
         </div>
       </div>
@@ -305,17 +443,67 @@ export default function Dashboard() {
   return (
     <div className="min-h-screen bg-gray-100">
       <SidebarMenu
-  open={menuOpen}
-  onClose={() => setMenuOpen(false)}
-  onAccount={handleAccount}
-  onBookmarks={handleBookmarks}
-  onOperatorMode={handleOperatorMode}
-  onHelp={handleHelp}
-  onSignOut={handleSignOut}
-  isOperator={isOperator}
-/>
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        onAccount={handleAccount}
+        onBookmarks={handleBookmarks}
+        onOperatorMode={handleOperatorMode}
+        onHelp={handleHelp}
+        onSignOut={handleSignOut}
+        onChangeCity={handleChangeCity}
+        isOperator={isOperator}
+        searchMode={searchMode}
+  onSearchModeChange={setSearchMode}
+      />
 
-      <header className="sticky top-0 z-40 border-b bg-white/95 backdrop-blur shadow-sm">
+      {cityModalOpen && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 px-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center gap-2">
+              <MapPin className="text-orange-500" size={22} />
+              <h2 className="text-xl font-bold text-gray-800">Select City</h2>
+            </div>
+
+            <p className="mt-2 text-sm text-gray-500">
+              Choose a city to load buses and routes.
+            </p>
+
+            {loadingCities ? (
+              <div className="mt-6 text-gray-500">Loading cities...</div>
+            ) : (
+              <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {cities.map((city) => (
+                  <button
+                    key={city.id}
+                    onClick={() => handleSelectCity(city)}
+                    className={`rounded-xl border px-4 py-4 text-left transition ${
+                      selectedCity?.id === city.id
+                        ? "border-orange-400 bg-orange-50"
+                        : "border-gray-200 bg-white hover:border-orange-300 hover:bg-orange-50"
+                    }`}
+                  >
+                    <div className="font-semibold text-gray-800">{city.name}</div>
+                    <div className="text-sm text-gray-500">{city.state}</div>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="mt-6 flex justify-end">
+              {selectedCity && (
+                <button
+                  onClick={() => setCityModalOpen(false)}
+                  className="rounded-md bg-orange-500 px-4 py-2 font-semibold text-white hover:bg-orange-600"
+                >
+                  Continue
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <header className="sticky top-0 z-40 border-b bg-white/95 shadow-sm backdrop-blur">
         <div className="w-full px-4 py-3 sm:px-6 lg:px-10">
           <div className="flex flex-wrap items-center gap-3">
             <button
@@ -326,13 +514,18 @@ export default function Dashboard() {
             </button>
 
             <div className="flex items-center gap-2">
-              <div className="text-xl font-bold text-orange-500">
-                Bus Tracker
-              </div>
-              <div className="text-xs text-gray-500">
-                Realtime dashboard
-              </div>
+              <div className="text-xl font-bold text-orange-500">Bus Tracker</div>
+              <div className="text-xs text-gray-500">Realtime dashboard</div>
             </div>
+
+            {selectedCity && (
+              <button
+                onClick={() => setCityModalOpen(true)}
+                className="rounded-full border border-orange-200 bg-orange-50 px-3 py-1 text-sm font-medium text-orange-700 hover:bg-orange-100"
+              >
+                📍 {selectedCity.name}
+              </button>
+            )}
 
             <div className="ml-auto flex items-center gap-4">
               {user && (
@@ -357,47 +550,48 @@ export default function Dashboard() {
             </div>
           </div>
 
-          <div className="mt-3 flex flex-col gap-3 sm:flex-row">
-            <div className="flex w-full flex-1">
-              <input
-                className="w-full rounded-l-md border border-gray-200 bg-white px-4 py-2 text-gray-700 placeholder-gray-400 focus:border-orange-400 focus:outline-none focus:ring focus:ring-orange-300/50"
-                placeholder="Search bus id / stop name..."
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-
-              <button
-                type="button"
-                className="rounded-r-md bg-orange-500 px-4 py-2 font-semibold text-white hover:bg-orange-600"
-              >
-                Search
-              </button>
-            </div>
+         <div className="mt-3 flex flex-col gap-3 sm:flex-row">
+            {searchMode === "route" ? (
+              <>
+                <input
+                  className="flex-1 rounded-md border border-gray-200 bg-white px-4 py-2 text-gray-700 placeholder-gray-400 focus:border-orange-400 focus:outline-none focus:ring focus:ring-orange-300/50"
+                  placeholder="From (stop name)"
+                  value={from}
+                  onChange={(e) => setFrom(e.target.value)}
+                />
+                <input
+                  className="flex-1 rounded-md border border-gray-200 bg-white px-4 py-2 text-gray-700 placeholder-gray-400 focus:border-orange-400 focus:outline-none focus:ring focus:ring-orange-300/50"
+                  placeholder="To (stop name)"
+                  value={to}
+                  onChange={(e) => setTo(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="rounded-md bg-orange-500 px-4 py-2 font-semibold text-white hover:bg-orange-600"
+                >
+                  Find Buses
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="flex w-full flex-1">
+                  <input
+                    className="w-full rounded-l-md border border-gray-200 bg-white px-4 py-2 text-gray-700 placeholder-gray-400 focus:border-orange-400 focus:outline-none focus:ring focus:ring-orange-300/50"
+                    placeholder="Search by bus ID or stop name..."
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="rounded-r-md bg-orange-500 px-4 py-2 font-semibold text-white hover:bg-orange-600"
+                  >
+                    Search
+                  </button>
+                </div>
+              </>
+            )}
           </div>
-
-          <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
-            <input
-              className="rounded-md border border-gray-200 bg-white px-4 py-2 text-gray-700 placeholder-gray-400 focus:border-orange-400 focus:outline-none focus:ring focus:ring-orange-300/50"
-              placeholder="From (stop name)"
-              value={from}
-              onChange={(e) => setFrom(e.target.value)}
-            />
-
-            <input
-              className="rounded-md border border-gray-200 bg-white px-4 py-2 text-gray-700 placeholder-gray-400 focus:border-orange-400 focus:outline-none focus:ring focus:ring-orange-300/50"
-              placeholder="To (stop name)"
-              value={to}
-              onChange={(e) => setTo(e.target.value)}
-            />
-
-            <button
-              type="button"
-              className="rounded-md bg-orange-500 px-4 py-2 font-semibold text-white hover:bg-orange-600"
-            >
-              Find Buses
-            </button>
           </div>
-        </div>
       </header>
 
       <main className="w-full px-4 py-5 sm:px-6 lg:px-10">
@@ -432,7 +626,7 @@ export default function Dashboard() {
             </div>
           </div>
 
-          {loadingBuses ? (
+          {initialLoad? (
             <div className="px-4 py-8 text-center text-gray-500">
               Loading live buses...
             </div>
@@ -440,6 +634,7 @@ export default function Dashboard() {
             <div className="px-4 py-8 text-center text-gray-500">
               No buses match your search. Try different From/To or clear filters.
             </div>
+          
           ) : (
             <div className="divide-y">
               {filtered.map((b) => (
@@ -451,7 +646,7 @@ export default function Dashboard() {
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <div className="font-semibold text-gray-800">
-                          Bus #{b.id}
+                          Bus {b.id}
                         </div>
 
                         <span

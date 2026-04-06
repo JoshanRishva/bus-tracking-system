@@ -2,10 +2,9 @@ require("dotenv").config();
 
 const http = require("http");
 const { Server } = require("socket.io");
-const app = require("./app");              // if you separated app.js
+const app = require("./app");
 const startBusSimulation = require("./simulation/busSimulation");
 
-// Redis (better from config/redis.js, but keeping simple here)
 const { createClient } = require("redis");
 
 const redis = createClient({
@@ -27,6 +26,38 @@ const io = new Server(server, {
     credentials: true,
   },
 });
+
+
+// ======================= ADD THIS BLOCK =======================
+io.on("connection", (socket) => {
+  console.log("🔌 Client connected:", socket.id);
+
+  // Join city room
+socket.on("joinCity", (cityId) => {
+  if (!cityId) return;
+
+  const id = Number(cityId);
+  const roomName = `city:${id}`;
+  socket.join(roomName);
+
+  console.log(`📍 Socket ${socket.id} joined ${roomName} (type: ${typeof id})`);
+});
+  // Leave city room
+  socket.on("leaveCity", (cityId) => {
+    if (!cityId) return;
+
+    const roomName = `city:${cityId}`;
+    socket.leave(roomName);
+
+    console.log(`🚪 Socket ${socket.id} left ${roomName}`);
+  });
+
+  socket.on("disconnect", () => {
+    console.log("❌ Client disconnected:", socket.id);
+  });
+});
+// =============================================================
+
 
 // Start simulation
 startBusSimulation(io);
